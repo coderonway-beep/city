@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Excel ve En Yakin Sehirler</title>
+<style>
+    body { font-family: Arial, sans-serif; margin: 40px; background: #f4f4f4; }
+    h2 { color: #333; }
+    input, select, button { padding: 10px; margin-top: 10px; border: 1px solid #ccc; background: #fff; }
+    table { margin-top: 20px; border-collapse: collapse; background: white; }
+    th, td { border: 1px solid #ccc; padding: 8px 12px; }
+    th { background: #eee; }
+    button { cursor: pointer; background-color: #4CAF50; color: white; border: none; }
+    button:hover { background-color: #45a049; }
+    #usCitiesStatus { margin-top: 10px; font-weight: bold; }
+    #loadingBarContainer { width: 100%; background-color: #f3f3f3; border: 1px solid #ccc; margin-top: 10px; display: none; }
+    #loadingBar { width: 0%; height: 20px; background-color: #4CAF50; text-align: center; line-height: 20px; color: white; }
+</style>
+</head>
+<body>
+
+<h2>Excel Dosyasi Yukle ve En Yakin Sehirler</h2>
+
+<p>Kucuk test dosyasi:</p>
+<input type="file" id="excelFile" accept=".xls,.xlsx" />
+
+<p>Tum ABD sehirleri Excel dosyasini yukle:</p>
+<input type="file" id="usCitiesFile" accept=".xls,.xlsx" />
+<div id="usCitiesStatus"></div>
+<div id="loadingBarContainer">
+    <div id="loadingBar"></div>
+</div>
+<br>
+<select id="cityDropdown">
+    <option value="">Hucre Secin</option>
+</select>
+<button id="calculateButton">En Yakin Sehirleri Bul</button>
+
+<div id="tableContainer"></div>
+<div id="closestCities"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+
+let testData = [];
+let usCitiesData = [];
+
+// Kucuk test Excel dosyasi
+document.getElementById('excelFile').addEventListener('change', function(e){
+    const file = e.target.files[0];
+    if(!file) return;
+    const reader = new FileReader();
+    reader.onload = function(e){
+        const data = new Uint8Array(e.target.result);
+        const workbook = XLSX.read(data, { type:'array' });
+        const firstSheetName = workbook.SheetNames[0];
+        const worksheet = workbook.Sheets[firstSheetName];
+        testData = XLSX.utils.sheet_to_json(worksheet, { header:1 });
+        populateDropdown(testData);
+        renderTable(testData);
+    };
+    reader.readAsArrayBuffer(file);
+});
+
+// Tum ABD sehirleri Excel dosyasi
+document.getElementById('usCitiesFile').addEventListener('change', function(e){
+    const file = e.target.files[0];
+    if(!file) return;
+    
+    const statusDiv = document.getElementById('usCitiesStatus');
+    const loadingBarContainer = document.getElementById('loadingBarContainer');
+    const loadingBar = document.getElementById('loadingBar');
+    
+    statusDiv.textContent = "Yukleniyor...";
+    loadingBarContainer.style.display = 'block';
+    loadingBar.style.width = '0%';
+    loadingBar.textContent = '0%';
+
+    const reader = new FileReader();
+    reader.onprogress = function(e){
+        if (e.lengthComputable) {
+            const percentLoaded = Math.round((e.loaded / e.total) * 100);
+            loadingBar.style.width = percentLoaded + '%';
+            loadingBar.textContent = percentLoaded + '%';
+        }
+    };
+
+    reader.onload = function(e){
+        try {
+            const data = new Uint8Array(e.target.result);
+            const workbook = XLSX.read(data, { type:'array' });
+            const firstSheetName = workbook.SheetNames[0];
+            const worksheet = workbook.Sheets[firstSheetName];
+            const raw = XLSX.utils.sheet_to_json(worksheet, { header:1 });
+
+            const headers = raw[0];
+            const cityIndex = headers.indexOf("City") !== -1 ? headers.indexOf("City") : headers.indexOf("city");
+            const stateIndex = headers.indexOf("State") !== -1 ? headers.indexOf("State") : headers.indexOf("state_id");
+            const latIndex = headers.indexOf("Latitude") >= 0 ? headers.indexOf("Latitude") : headers.indexOf("lat");
+            const lonIndex = headers.indexOf("Longitude") >= 0 ? headers.indexOf("Longitude") : headers.indexOf("lng");
+
+            if (cityIndex === -1 || stateIndex === -1 || latIndex === -1 || lonIndex === -1) {
+                statusDiv.textContent = "Hata: Gerekli sutun basliklari (City/city, State/state_id, Latitude/lat, Longitude/lng) bulunamadi.";
+                loadingBarContainer.style.display = 'none';
+                return;
+            }
+
+            usCitiesData = raw.slice(1).map(r=>{
+                return {
+                    name: r[cityIndex],
+                    state: r[stateIndex],
+                    lat: parseFloat(r[latIndex].toString().replace(',','.')),
+                    lon: parseFloat(r[lonIndex].toString().replace(',','.'))
+                };
+            });
+
+            loadingBar.style.width = '100%';
+            loadingBar.textContent = '100%';
+            statusDiv.textContent = "Tum ABD sehirleri yuklendi! Simdi bir sehir secip butona basabilirsiniz.";
+
+        } catch (error) {
+            statusDiv.textContent = "Dosya islenirken bir hata olustu: " + error.message;
+            console.error(error);
+        } finally {
+            setTimeout(() => {
+                loadingBarContainer.style.display = 'none';
+            }, 1000);
+        }
+    };
+    reader.onerror = function(e) {
+        statusDiv.textContent = "Dosya okuma hatasi: " + e.target.error;
+        loadingBarContainer.style.display = 'none';
+    };
+    reader.readAsArrayBuffer(file);
+});
+
+function populateDropdown(data){
+    let allCells = [];
+    data.forEach((row,rowIndex)=>{
+        row.forEach((cell,colIndex)=>{
+            if(cell!==undefined && cell!==""){
+                allCells.push({text: cell, value: `${rowIndex},${colIndex}`});
+            }
+        });
+    });
+
+    allCells.sort((a,b)=>a.text.localeCompare(b.text));
+
+    const dropdown = document.getElementById('cityDropdown');
+    dropdown.innerHTML = '<option value="">Hucre Secin</option>';
+    allCells.forEach(item=>{
+        const option = document.createElement("option");
+        option.value = item.value;
+        option.textContent = item.text;
+        dropdown.appendChild(option);
+    });
+}
+
+// BU KISIM GÜNCELLENDİ
+document.getElementById('calculateButton').addEventListener('click', function(){
+    const dropdown = document.getElementById('cityDropdown');
+    const val = dropdown.value;
+
+    if(val === ""){
+        document.getElementById('closestCities').innerHTML = "Lutfen kucuk test dosyasindan bir sehir hucresi secin.";
+        return;
+    }
+
+    if(usCitiesData.length === 0){
+        document.getElementById('closestCities').innerHTML = "En yakin sehirleri bulmak icin once tum ABD sehirleri dosyasini yuklemeniz gerekir.";
+        return;
+    }
+
+    const [rowIndex,colIndex] = val.split(",").map(Number);
+    const selectedCellName = testData[rowIndex][colIndex];
+    renderTable([[selectedCellName]]);
+
+    // Secilen sehrin koordinatlarini usCitiesData'dan bul
+    const selectedCity = usCitiesData.find(c => selectedCellName.includes(c.name));
+    if(!selectedCity){
+        document.getElementById('closestCities').innerHTML = "Kucuk test dosyasindan sectiginiz '" + selectedCellName + "' sehri, ABD sehir listesinde bulunamadi.";
+        return;
+    }
+
+    // Kucuk test dosyasindaki tum sehirler arasinda karsilastirma yap
+    const distances = [];
+    
+    // Her bir hücreyi kontrol ederek şehirleri çıkar
+    testData.forEach(row => {
+        row.forEach(cellName => {
+            if (cellName && typeof cellName === 'string') {
+                const comparisonCity = usCitiesData.find(c => cellName.includes(c.name));
+                
+                // Karsilastirilacak sehrin verileri usCitiesData'da varsa
+                if (comparisonCity) {
+                    // Kendisiyle karsilastirmamak icin kontrol et
+                    if (comparisonCity.name !== selectedCity.name) {
+                        const d = haversine(selectedCity.lat, selectedCity.lon, comparisonCity.lat, comparisonCity.lon);
+                        distances.push({ name: comparisonCity.name + ", " + comparisonCity.state, distance: d });
+                    }
+                }
+            }
+        });
+    });
+
+    // En yakin 10 sehri bul
+    const closest = distances.sort((a,b)=>a.distance-b.distance).slice(0,10);
+
+    if (closest.length === 0) {
+        document.getElementById('closestCities').innerHTML = `Kucuk test dosyasinda '${selectedCity.name}' sehrinden baska sehir bulunamadi veya diger sehirlerin verileri ABD listesinde yok.`;
+        return;
+    }
+
+    let html = `<h3>'${selectedCity.name}' sehrine, kucuk test dosyasindaki sehirler arasindan en yakin 10 sehir:</h3><ul>`;
+    closest.forEach(c=>{
+        html += `<li>${c.name} - ${c.distance.toFixed(1)} km</li>`;
+    });
+    html += "</ul>";
+    document.getElementById('closestCities').innerHTML = html;
+});
+
+document.getElementById('cityDropdown').addEventListener('change', function(){
+    const val = this.value;
+    if(val === ""){
+        renderTable(testData);
+        document.getElementById('closestCities').innerHTML = "";
+    } else {
+        const [rowIndex,colIndex] = val.split(",").map(Number);
+        const selectedCell = testData[rowIndex][colIndex];
+        renderTable([[selectedCell]]);
+    }
+});
+
+function renderTable(data){
+    let table = "<table>";
+    data.forEach(row=>{
+        table += "<tr>";
+        row.forEach(cell=>{
+            table += `<td>${cell!==undefined?cell:''}</td>`;
+        });
+        table += "</tr>";
+    });
+    table += "</table>";
+    document.getElementById('tableContainer').innerHTML = table;
+}
+
+function haversine(lat1, lon1, lat2, lon2){
+    const R = 6371;
+    const dLat = deg2rad(lat2-lat1);
+    const dLon = deg2rad(lon2-lon1);
+    const a = Math.sin(dLat/2)*Math.sin(dLat/2) +
+              Math.cos(deg2rad(lat1))*Math.cos(deg2rad(lat2)) *
+              Math.sin(dLon/2)*Math.sin(dLon/2);
+    const c = 2*Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R*c;
+}
+function deg2rad(deg){ return deg*Math.PI/180; }
+
+</script>
+</body>
+</html>
